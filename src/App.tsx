@@ -3,8 +3,10 @@ import { Editor, type Project } from './components/Editor.tsx';
 import { Intake, type Source } from './components/Intake.tsx';
 import { loadAudio, readFileMeta } from './lib/audio.ts';
 import { captionLabel, pickCaption } from './lib/captions.ts';
+import { descriptionLyrics } from './lib/description.ts';
 import { DEFAULT_PALETTE, type Palette } from './lib/palette.ts';
 import { lookupSong } from './lib/sources.ts';
+import { tapPlain } from './lib/tapping.ts';
 import { guessSong } from './lib/title.ts';
 import { UPLOAD_ONLY, fetchCaption, fetchYoutubeAudio, fetchYoutubeStatus, type YoutubeMeta, type YoutubeStatus } from './lib/youtube.ts';
 
@@ -65,7 +67,17 @@ export function App() {
             notices.unshift('유튜브 자막(' + label + ')을 넣지 못했습니다. ' + (cause as Error).message);
           }
         }
-        setProject({ key: ++opened.current, audio, guess, found, captions, caption, notice: notices.join(' ') || null });
+        // 마지막 대안: 시간 없는 가사를 놓고 사용자가 노래를 들으며 맞춘다.
+        const described = descriptionLyrics(meta.description ?? '');
+        const untimed = found.lyric || caption ? null : (found.plain?.text ?? described);
+        if (untimed !== null) {
+          notices.unshift(
+            '시간이 있는 가사를 찾지 못해 ' +
+              (found.plain ? '시간 없는 가사를 가져왔습니다.' : '유튜브 영상 설명란에 적힌 글을 가져왔습니다. 가사가 아니면 닫고 다른 방법으로 넣어 주세요.'),
+          );
+        }
+        const tapping = untimed === null ? null : tapPlain(untimed);
+        setProject({ key: ++opened.current, audio, guess, found, captions, caption, described, tapping, notice: notices.join(' ') || null });
         setStep(null);
       } catch (cause) {
         URL.revokeObjectURL(audio.url);

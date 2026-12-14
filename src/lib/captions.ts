@@ -1,5 +1,5 @@
 import { scriptOf } from './language.ts';
-import type { LyricLine } from './lrc.ts';
+import { tidyRow, type LyricLine } from './lrc.ts';
 
 /** 영상을 올린 사람이 직접 단 자막의 목록. 유튜브가 자동으로 만든 자막은 노래에서 틀린 곳이 많아 넣지 않는다. */
 export type CaptionTracks = {
@@ -42,7 +42,7 @@ export const captionLabel = (code: string, name: string) =>
 function rowsOf(text: string): string[] {
   return text
     .split('\n')
-    .map((row) => row.replace(/[\u{200b}\u{200e}\u{200f}\u{feff}♪♫♬♩]/gu, '').replace(/\s+/g, ' ').trim())
+    .map((row) => tidyRow(row.replace(/[♪♫♬♩]/g, '')))
     .filter((row) => row && !/^\[[^\]]*\]$/.test(row));
 }
 

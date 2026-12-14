@@ -12,6 +12,8 @@ export type ApiOptions = {
   /** 유튜브 추출을 켤지. 외부에 공개하는 서버에서는 기본으로 끈다. */
   youtube: boolean;
   trustProxy?: boolean;
+  /** 시험할 때 유튜브 대신 쓸 것 */
+  extract?: typeof extractAudio;
 };
 
 function sendJson(response: ServerResponse, status: number, body: unknown) {
@@ -86,14 +88,17 @@ export function createApi(options: ApiOptions) {
         response.end(body);
         return;
       }
-      const audio = await extractAudio(findYtDlp()!, videoId, gone.signal);
+      const audio = await (options.extract ?? extractAudio)(findYtDlp()!, videoId, gone.signal);
       try {
+        // 설명란까지 담은 곡 정보는 응답 머리에 넣기에는 커서, 소리 앞에 붙이고 그 길이만 알린다.
+        const meta = Buffer.from(JSON.stringify(audio.meta));
         response.writeHead(200, {
           'content-type': audio.mime,
-          'content-length': (await stat(audio.file)).size,
+          'content-length': meta.length + (await stat(audio.file)).size,
           'cache-control': 'no-store',
-          'x-track-meta': encodeURIComponent(JSON.stringify(audio.meta)),
+          'x-meta-bytes': meta.length,
         });
+        response.write(meta);
         await pipeline(createReadStream(audio.file), response, { signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
       } finally {
         await audio.dispose();

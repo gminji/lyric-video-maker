@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { clientKey, createApi } from '../server/api.ts';
+import { clientKey, createApi, type ApiOptions } from '../server/api.ts';
 import { explain, parseVideoId, runProcess } from '../server/youtube.ts';
 
 const ID = 'aqz-KE-bpKQ';
@@ -26,8 +26,8 @@ test('유튜브가 아니거나 잘못된 주소는 거절한다', () => {
   ]) assert.equal(parseVideoId(url), null, url);
 });
 
-async function withApi(youtube: boolean, run: (base: string) => Promise<void>) {
-  const api = createApi({ youtube });
+async function withApi(youtube: boolean, run: (base: string) => Promise<void>, extract?: ApiOptions['extract']) {
+  const api = createApi({ youtube, extract });
   const server = createServer((request, response) => void api(request, response, () => response.writeHead(404).end()));
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -46,6 +46,31 @@ test('유튜브 기능을 끄면 설정에 드러나고 요청을 거절한다',
     });
     assert.equal(response.status, 403);
   }));
+
+test('곡 정보를 소리 앞에 붙여 보내고, 보낸 뒤 임시 파일을 정리한다', async (context) => {
+  const folder = await mkdtemp(path.join(import.meta.dirname, 'tmp-'));
+  context.after(() => rm(folder, { recursive: true, force: true }));
+  const before = process.env.YTDLP_PATH;
+  process.env.YTDLP_PATH = process.execPath;
+  context.after(() => (before === undefined ? delete process.env.YTDLP_PATH : (process.env.YTDLP_PATH = before)));
+  const sound = Buffer.from(Array.from({ length: 200_000 }, (_, index) => index % 251));
+  const sent = path.join(folder, 'result.m4a');
+  await writeFile(sent, sound);
+  const meta = { title: '빗길 🌧', description: '첫째 줄\n둘째 줄\n'.repeat(400) };
+  let finish = () => {};
+  const disposed = new Promise<void>((resolve) => (finish = resolve));
+  await withApi(true, async (base) => {
+    const response = await fetch(base + '/api/youtube', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: 'https://youtu.be/' + ID }),
+    });
+    const body = Buffer.from(await response.arrayBuffer());
+    const start = Number(response.headers.get('x-meta-bytes'));
+    assert.equal(response.headers.get('content-type'), 'audio/mp4');
+    assert.deepEqual(JSON.parse(body.subarray(0, start).toString('utf8')), meta);
+    assert.ok(body.subarray(start).equals(sound));
+  }, async () => ({ file: sent, mime: 'audio/mp4', meta, dispose: async () => finish() }));
+  await disposed;
+});
 
 test('없는 API 주소는 404를 돌려준다', () =>
   withApi(false, async (base) => assert.equal((await fetch(base + '/api/nope')).status, 404)));

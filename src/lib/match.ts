@@ -20,6 +20,9 @@ export type LyricsCandidate = {
   lrc: string;
 };
 
+/** 시간이 없는 가사. 사용자가 노래를 들으며 시간을 맞춘다. */
+export type PlainLyrics = Omit<LyricsCandidate, 'lrc'> & { text: string };
+
 type Named = { title: string; artist: string; duration: number; aliases?: string[] };
 
 export type Reference = { artists: string[]; titles: string[]; duration: number };

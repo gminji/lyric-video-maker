@@ -10,9 +10,11 @@ type Props = {
   player: RefObject<HTMLAudioElement | null>;
   onActive: (index: number) => void;
   onSeek: (time: number) => void;
+  /** 스페이스바로 재생하고 멈출지. 시간을 맞추는 중에는 줄을 찍는 데 쓴다. */
+  spaceToggles: boolean;
 };
 
-export function Stage({ audio, scene, offset, player, onActive, onSeek }: Props) {
+export function Stage({ audio, scene, offset, player, onActive, onSeek, spaceToggles }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const strip = useRef<HTMLDivElement>(null);
   const slider = useRef<HTMLInputElement>(null);
@@ -52,6 +54,7 @@ export function Stage({ audio, scene, offset, player, onActive, onSeek }: Props)
   }
 
   useEffect(() => {
+    if (!spaceToggles) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.code !== 'Space' || (event.target as HTMLElement).closest('input:not([type=range]), textarea, select, button')) return;
       event.preventDefault();

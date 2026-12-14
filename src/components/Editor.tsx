@@ -3,15 +3,17 @@ import type { LoadedAudio } from '../lib/audio.ts';
 import { captionLabel, type CaptionTracks } from '../lib/captions.ts';
 import { exportVideo, type ExportProgress } from '../lib/export.ts';
 import { parseLrc, type LyricLine } from '../lib/lrc.ts';
-import type { LyricsCandidate } from '../lib/match.ts';
+import type { LyricsCandidate, PlainLyrics } from '../lib/match.ts';
 import { DEFAULT_PALETTE, extractPalette, type Palette } from '../lib/palette.ts';
 import { buildScene, type FontKey, type Scene, type Side } from '../lib/render.ts';
 import { lookupSong, type SongLookup } from '../lib/sources.ts';
+import { nextIndex, tapPlain, tapTimed, type Tapping } from '../lib/tapping.ts';
 import type { SongGuess } from '../lib/title.ts';
 import { fetchCaption } from '../lib/youtube.ts';
 import { Look } from './Look.tsx';
 import { Sheet } from './Sheet.tsx';
 import { Stage } from './Stage.tsx';
+import { Tapper, type DraftState } from './Tapper.tsx';
 import { useAnnotations } from './useAnnotations.ts';
 
 export type Project = {
@@ -23,6 +25,10 @@ export type Project = {
   captions: (CaptionTracks & { url: string }) | null;
   /** 맞는 가사가 없어 대신 넣은 자막 */
   caption: { code: string; lines: LyricLine[] } | null;
+  /** 유튜브 영상 설명란에서 찾은 시간 없는 가사 */
+  described: string | null;
+  /** 시간 없는 가사만 찾아 사용자가 시간을 맞춰야 하는 상태 */
+  tapping: Tapping | null;
   notice: string | null;
 };
 
@@ -45,10 +51,13 @@ function download(result: Result) {
   link.click();
 }
 
+const plainValue = (item: PlainLyrics) => 'plain-' + item.id;
+const DESCRIBED = 'plain-description';
+
 const linesOf = (candidate: LyricsCandidate | null): LyricLine[] => (candidate ? parseLrc(candidate.lrc) : []);
 
 export function Editor({ project, onPalette, onReset }: Props) {
-  const { audio, guess, captions } = project;
+  const { audio, guess, captions, described } = project;
   const [found, setFound] = useState(project.found);
   const [artist, setArtist] = useState(guess.artist || (project.found.track?.artist ?? ''));
   const [title, setTitle] = useState(guess.title);
@@ -56,6 +65,16 @@ export function Editor({ project, onPalette, onReset }: Props) {
   const [lyricId, setLyricId] = useState<number | string | null>(project.found.lyric?.id ?? project.caption?.code ?? null);
   const [lines, setLines] = useState(() => project.caption?.lines ?? linesOf(project.found.lyric));
   const [offset, setOffset] = useState(0);
+  const [tapping, setTapping] = useState(project.tapping);
+  /** 검색해서 받은 그대로의 상태. 이것과 다르면 사용자가 손댄 것이다. */
+  const [tapOrigin, setTapOrigin] = useState(project.tapping);
+  const tapDirty = tapping !== null && tapping !== tapOrigin;
+  /** 쓰던 가사가 아닌 다른 가사를 맞추는 중인지 */
+  const [tapReplaces, setTapReplaces] = useState(false);
+  /** 쓰고 있는 가사가 직접 맞추거나 고친 것인지 */
+  const [handmade, setHandmade] = useState(false);
+  /** 가사를 적는 글상자의 상태. 열려 있는 동안에는 검색 결과가 화면을 바꾸지 않게 한다. */
+  const [draft, setDraft] = useState<DraftState>('closed');
   const [coverUrl, setCoverUrl] = useState<string | null>(project.found.track?.cover ?? null);
   const [uploads, setUploads] = useState<string[]>([]);
   const [loaded, setLoaded] = useState<{ url: string; bitmap: ImageBitmap } | null>(null);
@@ -71,8 +90,9 @@ export function Editor({ project, onPalette, onReset }: Props) {
   const [result, setResult] = useState<Result | null>(null);
   const player = useRef<HTMLAudioElement>(null);
   const notes = useAnnotations(lines);
-  const latestLines = useRef(lines);
-  latestLines.current = lines;
+  // 기다리는 사이에 사용자가 가사를 고치거나 시간을 맞추기 시작했는지 견주는 데 쓴다.
+  const latest = useRef({ lines, tapping, draft });
+  latest.current = { lines, tapping, draft };
   const uploadUrls = useRef<string[]>([]);
   useEffect(() => () => uploadUrls.current.forEach((url) => URL.revokeObjectURL(url)), []);
 
@@ -99,9 +119,10 @@ export function Editor({ project, onPalette, onReset }: Props) {
     return () => controller.abort();
   }, [coverUrl, onPalette]);
 
+  const shown = tapping?.marks ?? notes.lines;
   const input = useMemo(
-    () => ({ lines: notes.lines, duration: audio.duration, title, artist, side, font, cover }),
-    [notes.lines, audio, title, artist, side, font, cover],
+    () => ({ lines: shown, duration: audio.duration, title, artist, side, font, cover }),
+    [shown, audio, title, artist, side, font, cover],
   );
 
   useEffect(() => {
@@ -129,14 +150,24 @@ export function Editor({ project, onPalette, onReset }: Props) {
   useEffect(() => () => void (result && URL.revokeObjectURL(result.url)), [result]);
 
   const running = useRef<AbortController | null>(null);
-  const captionRequest = useRef<AbortController | null>(null);
+  const request = useRef<AbortController | null>(null);
   useEffect(
     () => () => {
       running.current?.abort();
-      captionRequest.current?.abort();
+      request.current?.abort();
     },
     [],
   );
+
+  // 영상으로 만들어 두지 않은 손작업은 실수로 잃지 않게 한 번 묻는다.
+  const unsaved = draft === 'changed' || tapDirty || (handmade && !result);
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    addEventListener('beforeunload', warn);
+    return () => removeEventListener('beforeunload', warn);
+  }, [unsaved]);
+  const mayDiscard = () => confirm('직접 맞추거나 고친 가사가 사라집니다. 계속할까요?');
 
   const seek = useCallback((time: number) => {
     player.current!.currentTime = Math.min(Math.max(0, time), audio.duration);
@@ -146,20 +177,36 @@ export function Editor({ project, onPalette, onReset }: Props) {
     setLyricId(id);
     setLines(next);
     setOffset(0);
+    setTapping(null);
+    setHandmade(false);
+  }
+
+  /** 사용자가 붙여넣은 글(pasted)은 다시 받아 올 수 없으므로 처음부터 손댄 것으로 본다. */
+  function startTapping(next: Tapping, from: 'current' | 'found' | 'pasted') {
+    player.current!.pause();
+    seek(0);
+    setNotice(null);
+    setTapping(next);
+    setTapOrigin(from === 'pasted' ? null : next);
+    setTapReplaces(from !== 'current');
   }
 
   async function chooseLyric(value: string) {
+    const plain = found.plains.find((item) => plainValue(item) === value);
+    if (plain) return startTapping(tapPlain(plain.text), 'found');
+    if (value === DESCRIBED) return startTapping(tapPlain(described!), 'found');
+    if (handmade && !mayDiscard()) return;
     const candidate = found.lyrics.find((item) => String(item.id) === value);
     if (candidate) return applyLyric(candidate.id, linesOf(candidate));
-    const before = lines;
+    const before = latest.current;
     const controller = new AbortController();
-    captionRequest.current = controller;
+    request.current = controller;
     setSearching(true);
     setNotice('유튜브 자막을 불러오고 있습니다.');
     try {
       const next = await fetchCaption(captions!.url, value, controller.signal);
       // 불러오는 사이에 가사를 고쳤다면 고친 가사를 지킨다.
-      if (latestLines.current === before) applyLyric(value, next);
+      if (unchanged(before)) applyLyric(value, next);
       setNotice(null);
     } catch (cause) {
       if (controller.signal.aborted) return;
@@ -170,21 +217,40 @@ export function Editor({ project, onPalette, onReset }: Props) {
     }
   }
 
+  const unchanged = (before: typeof latest.current) =>
+    latest.current.draft === 'closed' && latest.current.lines === before.lines && latest.current.tapping === before.tapping;
+
   async function searchAgain() {
-    const before = lines;
+    const before = latest.current;
+    const controller = new AbortController();
+    request.current = controller;
     setSearching(true);
     setNotice(null);
     try {
-      const next = await lookupSong({ artist, title }, audio.duration, new AbortController().signal);
-      const lyric = next.lyric ?? next.lyrics[0] ?? null;
+      const next = await lookupSong({ artist, title }, audio.duration, controller.signal);
+      // 확실한 곡의 시간 없는 가사가 있으면, 다른 곡일 수 있는 가사를 대신 넣지 않는다.
+      const lyric = next.lyric ?? (next.plain ? null : next.lyrics[0]) ?? null;
       setFound(next);
-      // 못 찾았거나 그사이 가사를 고쳤다면 쓰던 가사를 지키고 후보 목록만 바꾼다.
-      const replace = lyric !== null && latestLines.current === before;
+      // 못 찾았거나 직접 손댄 가사가 있으면 쓰던 가사를 지키고 후보 목록만 바꾼다.
+      const free = !handmade && unchanged(before);
+      const replace = lyric !== null && free;
       if (replace) applyLyric(lyric.id, linesOf(lyric));
       else setLyricId((current) => (typeof current === 'string' ? current : null));
       const track = next.track ?? next.tracks[0];
       if (track) setCoverUrl(track.cover);
-      setNotice(next.warnings[0] ?? (lyric ? null : '이 이름으로 시간이 있는 가사를 찾지 못했습니다.'));
+      const tap = !lyric && next.plain && !before.lines.length && free;
+      if (tap) startTapping(tapPlain(next.plain!.text), 'found');
+      const missing = '이 이름으로 시간이 있는 가사를 찾지 못했습니다.';
+      const outcome = replace
+        ? null
+        : lyric
+          ? "쓰던 가사는 그대로 두었습니다. 찾은 가사는 '가사 버전'에서 고를 수 있습니다."
+          : tap
+            ? missing + ' 시간 없는 가사를 가져왔습니다.'
+            : missing + ((next.plain || described) && !before.tapping ? " 시간 없는 가사는 '가사 버전'에서 고를 수 있습니다." : '');
+      setNotice(next.warnings[0] ?? outcome);
+    } catch (cause) {
+      if (!controller.signal.aborted) throw cause;
     } finally {
       setSearching(false);
     }
@@ -223,7 +289,7 @@ export function Editor({ project, onPalette, onReset }: Props) {
     <div className="editor">
       <header className="bar">
         <p className="wordmark">가사지</p>
-        <button type="button" className="button quiet" onClick={onReset} disabled={!!job}>
+        <button type="button" className="button quiet" onClick={() => (!unsaved || mayDiscard()) && onReset()} disabled={!!job}>
           다른 노래
         </button>
         <div className="bar-end">
@@ -251,7 +317,7 @@ export function Editor({ project, onPalette, onReset }: Props) {
                   <option value="720">720p</option>
                 </select>
               </label>
-              <button type="button" className="button primary" onClick={makeVideo} disabled={!scene || searching || coverPending || notes.readingBusy || notes.translationBusy}>
+              <button type="button" className="button primary" onClick={makeVideo} disabled={!scene || searching || !!tapping || coverPending || notes.readingBusy || notes.translationBusy}>
                 영상 만들기
               </button>
             </>
@@ -263,7 +329,7 @@ export function Editor({ project, onPalette, onReset }: Props) {
       {/* 만드는 동안 내용을 바꾸면 화면과 결과가 달라지므로 편집을 잠근다. */}
       <div className="desk" inert={!!job}>
         <div className="desk-main">
-          <Stage audio={audio} scene={scene} offset={offset} player={player} onActive={setActive} onSeek={seek} />
+          <Stage audio={audio} scene={scene} offset={tapping ? 0 : offset} player={player} onActive={setActive} onSeek={seek} spaceToggles={!tapping} />
           <Look
             side={side}
             onSide={setSide}
@@ -292,15 +358,58 @@ export function Editor({ project, onPalette, onReset }: Props) {
           notice={notice}
           candidates={found.lyrics}
           captions={Object.entries(captions?.names ?? {}).map(([code, name]) => ({ code, label: captionLabel(code, name) }))}
+          plains={[
+            ...found.plains.map((item) => ({ value: plainValue(item), label: item.artist + ' - ' + item.title })),
+            ...(described === null ? [] : [{ value: DESCRIBED, label: '유튜브 영상 설명란' }]),
+          ]}
           lyricId={lyricId}
           onLyric={chooseLyric}
           duration={audio.duration}
           source={lines}
           notes={notes}
-          onLines={(next) => {
+          onLines={(next, replacing) => {
+            if (replacing && handmade && !mayDiscard()) return false;
+            if (replacing) setOffset(0);
             setLines(next);
             setLyricId(null);
+            setHandmade(true);
+            return true;
           }}
+          onPlain={(text) => startTapping(tapPlain(text), 'pasted')}
+          onRetime={() => startTapping(tapTimed(lines, offset), 'current')}
+          tapper={
+            tapping && (
+              <Tapper
+                tapping={tapping}
+                onChange={setTapping}
+                onApply={() => {
+                  if (tapDirty) {
+                    const left = tapping.texts.length - nextIndex(tapping);
+                    const warning = tapReplaces
+                      ? '쓰던 가사가 방금 맞춘 가사로 바뀝니다. 쓰던 가사에 직접 맞추거나 고친 내용은 사라집니다. 계속할까요?'
+                      : left && '아직 맞추지 않은 ' + left + '줄은 사라집니다. 맞춘 줄만 적용할까요?';
+                    if (handmade && warning && !confirm(warning)) return;
+                    setLines(tapping.marks);
+                    setLyricId(null);
+                    setHandmade(true);
+                    setOffset(0);
+                  }
+                  setNotice(null);
+                  setTapping(null);
+                }}
+                dirty={tapDirty}
+                onDraft={setDraft}
+                onClose={() => {
+                  setNotice(null);
+                  setTapping(null);
+                }}
+                player={player}
+                onSeek={seek}
+              />
+            )
+          }
+          locked={tapDirty}
+          onDraft={setDraft}
           offset={offset}
           onOffset={setOffset}
           active={active}

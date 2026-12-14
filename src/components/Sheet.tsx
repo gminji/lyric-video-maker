@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { formatLrc, formatTime, parseLrc, type LyricLine } from '../lib/lrc.ts';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { formatLrc, formatTime, parseLrc, untimedRows, type LyricLine } from '../lib/lrc.ts';
 import type { LyricsCandidate } from '../lib/match.ts';
+import { splitPlain } from '../lib/tapping.ts';
+import { lyricsSearchUrl } from '../lib/title.ts';
 import { hasBrowserTranslator } from '../lib/translate.ts';
+import { DISCARD_DRAFT, type DraftState } from './Tapper.tsx';
 import type { Annotations, EditBase } from './useAnnotations.ts';
 
 type Props = {
@@ -15,12 +18,24 @@ type Props = {
   candidates: LyricsCandidate[];
   /** 유튜브 영상에 달린 자막 */
   captions: { code: string; label: string }[];
+  /** 시간 없는 가사 */
+  plains: { value: string; label: string }[];
   lyricId: number | string | null;
   onLyric: (value: string) => void;
   duration: number;
   /** 고치기 전의 원문 */
   source: LyricLine[];
-  onLines: (lines: LyricLine[]) => void;
+  /** 새 가사로 바꾼다. 쓰던 가사를 지키기로 했으면 false */
+  onLines: (lines: LyricLine[], replacing: boolean) => boolean;
+  /** 시간 없는 글을 넣어 시간 맞추기를 시작한다. */
+  onPlain: (text: string) => void;
+  /** 지금 가사의 시간을 다시 맞춘다. */
+  onRetime: () => void;
+  /** 시간을 맞추는 중이면 가사 대신 보여 줄 화면 */
+  tapper: ReactNode;
+  /** 맞추던 시간이나 글이 있어 다시 찾기를 막아야 하는지 */
+  locked: boolean;
+  onDraft: (state: DraftState) => void;
   notes: Annotations;
   offset: number;
   onOffset: (offset: number) => void;
@@ -35,9 +50,10 @@ function describe(candidate: LyricsCandidate, duration: number): string {
   return formatTime(candidate.duration) + ' (' + note + ') ' + candidate.artist + ' - ' + candidate.title;
 }
 
-type DraftKind = 'text' | 'reading' | 'translation';
+type DraftKind = 'text' | 'web' | 'reading' | 'translation';
 const DRAFTS: Record<DraftKind, { button: string; help: string }> = {
-  text: { button: '가사 고치기', help: '줄마다 [분:초] 시간이 붙은 LRC 가사를 넣어 주세요.' },
+  text: { button: '가사 고치기', help: '줄마다 [분:초] 시간이 붙은 LRC 가사를 넣어 주세요. 시간이 없는 가사를 넣으면 노래를 들으며 맞출 수 있습니다.' },
+  web: { button: '웹에서 가사 찾기', help: '새 탭에서 찾은 가사를 복사해 아래에 붙여넣어 주세요. 시간이 없는 가사는 노래를 들으며 맞출 수 있습니다.' },
   reading: { button: '발음 고치기', help: '시간은 그대로 두고 발음만 고쳐 주세요. 반복되는 소절은 함께 바뀝니다.' },
   translation: { button: '번역 고치기', help: '시간은 그대로 두고 번역만 고쳐 주세요. 반복되는 소절은 함께 바뀝니다.' },
 };
@@ -45,11 +61,19 @@ const DRAFTS: Record<DraftKind, { button: string; help: string }> = {
 const round = (value: number) => Math.round(value * 100) / 100;
 
 export function Sheet(props: Props) {
-  const { candidates, captions, lyricId, duration, source, notes, offset, active } = props;
+  const { candidates, captions, plains, lyricId, duration, source, notes, offset, active } = props;
   const { lines } = notes;
   const list = useRef<HTMLOListElement>(null);
-  const [draft, setDraft] = useState<{ kind: DraftKind; value: string; base: EditBase } | null>(null);
-  const [draftError, setDraftError] = useState(false);
+  const [draft, setDraft] = useState<{ kind: DraftKind; value: string; opened: string; base: EditBase } | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
+
+  const { onDraft } = props;
+  const draftState = draft === null ? 'closed' : draft.value === draft.opened ? 'open' : 'changed';
+  useEffect(() => {
+    if (draftState === 'closed') return;
+    onDraft(draftState);
+    return () => onDraft('closed');
+  }, [draftState, onDraft]);
 
   useEffect(() => {
     const row = list.current?.children[active] as HTMLElement | undefined;
@@ -62,20 +86,29 @@ export function Sheet(props: Props) {
     event.preventDefault();
     const { kind, value, base } = draft!;
     const parsed = parseLrc(value);
-    if (!parsed.length) return setDraftError(true);
-    if (kind === 'text') props.onLines(parsed);
-    else if (kind === 'reading') notes.editReadings(parsed, base);
+    const [untimed] = untimedRows(value);
+    const whole = kind === 'text' || kind === 'web';
+    if (!parsed.length && !whole) return setDraftError('시간을 찾지 못했습니다. [00:12.30]처럼 줄 앞에 시간을 적어 주세요.');
+    if (!parsed.length && !splitPlain(value).length) return setDraftError('가사를 적어 주세요.');
+    if (parsed.length && untimed) return setDraftError("시간이 없는 줄이 있습니다. 줄 앞에 [00:12.30]처럼 적거나 지워 주세요: '" + untimed + "'");
+    if (whole && !parsed.length) props.onPlain(value);
+    else if (whole) {
+      if (!props.onLines(parsed, kind === 'web')) return;
+    } else if (kind === 'reading') notes.editReadings(parsed, base);
     else notes.editTranslations(parsed, base);
     setDraft(null);
   }
 
   function openDraft(kind: DraftKind) {
-    setDraftError(false);
-    const value = formatLrc(kind === 'text' ? source : lines.filter((line) => line.text).map((line) => ({ time: line.time, text: line[kind] ?? '' })));
-    setDraft({ kind, value, base: { viewer: notes.viewer, lines } });
+    setDraftError(null);
+    const value =
+      kind === 'web'
+        ? ''
+        : formatLrc(kind === 'text' ? source : lines.filter((line) => line.text).map((line) => ({ time: line.time, text: line[kind] ?? '' })));
+    setDraft({ kind, value, opened: value, base: { viewer: notes.viewer, lines } });
   }
 
-  const choices = candidates.length + captions.length;
+  const choices = candidates.length + captions.length + plains.length;
   const chosen = candidates.find((item) => item.id === lyricId);
   const mismatch = chosen && Math.abs(chosen.duration - duration) > 3;
 
@@ -96,7 +129,7 @@ export function Sheet(props: Props) {
           <span>가수</span>
           <input value={props.artist} onChange={(event) => props.onArtist(event.target.value)} />
         </label>
-        <button type="submit" className="ink-button" disabled={props.searching || !props.title.trim()}>
+        <button type="submit" className="ink-button" disabled={props.searching || props.locked || !props.title.trim()}>
           {props.searching ? '찾는 중' : '이 이름으로 다시 찾기'}
         </button>
       </form>
@@ -107,29 +140,33 @@ export function Sheet(props: Props) {
         </p>
       )}
 
-      {draft !== null ? (
+      {props.tapper ? (
+        props.tapper
+      ) : draft !== null ? (
         <form className="draft" onSubmit={applyDraft}>
           <label htmlFor="draft">{DRAFTS[draft.kind].help}</label>
           <textarea
             id="draft"
             value={draft.value}
             spellCheck={false}
-            placeholder={'[00:12.30]첫 번째 줄\n[00:16.80]두 번째 줄'}
+            // 새 탭에서 돌아오자마자 붙여넣을 수 있게 한다.
+            autoFocus={draft.kind === 'web'}
+            placeholder={draft.kind === 'web' ? '가사를 여기에 붙여넣으세요' : '[00:12.30]첫 번째 줄\n[00:16.80]두 번째 줄'}
             onChange={(event) => {
               setDraft({ ...draft, value: event.target.value });
-              setDraftError(false);
+              setDraftError(null);
             }}
           />
           {draftError && (
             <p className="sheet-notice" role="alert">
-              시간을 찾지 못했습니다. [00:12.30]처럼 줄 앞에 시간을 적어 주세요.
+              {draftError}
             </p>
           )}
           <div className="row">
             <button type="submit" className="ink-button solid">
               적용
             </button>
-            <button type="button" className="ink-button" onClick={() => setDraft(null)}>
+            <button type="button" className="ink-button" onClick={() => (draftState === 'open' || confirm(DISCARD_DRAFT)) && setDraft(null)}>
               닫기
             </button>
           </div>
@@ -150,6 +187,11 @@ export function Sheet(props: Props) {
                   {captions.map(({ code, label }) => (
                     <option key={code} value={code}>
                       유튜브 자막 · {label}
+                    </option>
+                  ))}
+                  {plains.map(({ value, label }) => (
+                    <option key={value} value={value}>
+                      시간 없음 · {label}
                     </option>
                   ))}
                 </select>
@@ -220,13 +262,30 @@ export function Sheet(props: Props) {
           ) : (
             <div className="blank">
               <p>시간이 있는 가사를 자동으로 고르지 못했습니다.</p>
-              <p>{choices ? '위에서 가사 버전을 고르거나, ' : ''}곡명과 가수를 고쳐 다시 찾거나, 가사를 직접 넣어 주세요.</p>
+              <p>{choices ? '위에서 가사 버전을 고르거나, ' : ''}곡명과 가수를 고쳐 다시 찾거나, 웹에서 가사를 찾아 붙여넣어 주세요. 시간이 없는 가사도 노래를 들으며 맞출 수 있습니다.</p>
             </div>
           )}
           <div className="row">
+            {props.title.trim() && (
+              <a
+                className={lines.length ? 'ink-button' : 'ink-button solid'}
+                href={lyricsSearchUrl(props)}
+                target="_blank"
+                rel="noreferrer"
+                onClick={() => openDraft('web')}
+              >
+                {DRAFTS.web.button}
+                <span className="visually-hidden"> (새 탭)</span>
+              </a>
+            )}
             <button type="button" className="ink-button" onClick={() => openDraft('text')}>
               {lines.length ? DRAFTS.text.button : '가사 직접 넣기'}
             </button>
+            {lines.length > 0 && (
+              <button type="button" className="ink-button" onClick={props.onRetime}>
+                시간 다시 맞추기
+              </button>
+            )}
             {lines.length > 0 && notes.showReading && (
               <button type="button" className="ink-button" onClick={() => openDraft('reading')} disabled={notes.readingBusy}>
                 {DRAFTS.reading.button}

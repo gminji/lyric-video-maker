@@ -1,4 +1,5 @@
-import { isConfident, rank, reference, widen, type LyricsCandidate, type Reference, type Track } from './match.ts';
+import { isConfident, rank, reference, widen, type LyricsCandidate, type PlainLyrics, type Reference, type Track } from './match.ts';
+import { splitPlain } from './tapping.ts';
 import { buildQueries, type SongGuess } from './title.ts';
 
 type ItunesSong = {
@@ -17,14 +18,18 @@ type LrclibRecord = {
   albumName: string | null;
   duration: number;
   syncedLyrics: string | null;
+  plainLyrics: string | null;
 };
 
 export type SongLookup = {
   tracks: Track[];
   lyrics: LyricsCandidate[];
+  /** 시간 없이 글만 있는 가사 */
+  plains: PlainLyrics[];
   /** 자동으로 골라도 될 만큼 확실한 후보. 없으면 사용자가 고른다. */
   track: Track | null;
   lyric: LyricsCandidate | null;
+  plain: PlainLyrics | null;
   warnings: string[];
 };
 
@@ -64,18 +69,17 @@ async function searchTracks(query: string, signal: AbortSignal): Promise<Track[]
   return [...tracks.values()];
 }
 
-async function searchLyrics(query: string, signal: AbortSignal): Promise<LyricsCandidate[]> {
+type Found = LyricsCandidate | PlainLyrics;
+const isTimed = (item: Found): item is LyricsCandidate => 'lrc' in item;
+const isPlain = (item: Found): item is PlainLyrics => !isTimed(item);
+
+async function searchLyrics(query: string, signal: AbortSignal): Promise<Found[]> {
   const records = await getJson<LrclibRecord[]>('https://lrclib.net/api/search?' + new URLSearchParams({ q: query }), signal);
-  return records
-    .filter((record) => record.syncedLyrics)
-    .map((record) => ({
-      id: record.id,
-      title: record.trackName,
-      artist: record.artistName,
-      album: record.albumName ?? '',
-      duration: record.duration,
-      lrc: record.syncedLyrics!,
-    }));
+  return records.flatMap((record): Found[] => {
+    const song = { id: record.id, title: record.trackName, artist: record.artistName, album: record.albumName ?? '', duration: record.duration };
+    if (record.syncedLyrics) return [{ ...song, lrc: record.syncedLyrics }];
+    return record.plainLyrics && splitPlain(record.plainLyrics).length ? [{ ...song, text: record.plainLyrics }] : [];
+  });
 }
 
 const CLOSE_SECONDS = 3;
@@ -111,13 +115,13 @@ export async function lookupSong(guess: SongGuess, duration: number, signal: Abo
     return [...found.values()];
   }
 
-  const pickLyric = (items: LyricsCandidate[], ref: Reference) => rank(items, ref).find((item) => isConfident(item, ref)) ?? null;
-  const lyricEnough = (ref: Reference) => (items: LyricsCandidate[]) => {
-    const best = pickLyric(items, ref);
+  const pickLyric = <T extends Found>(items: T[], ref: Reference) => rank(items, ref).find((item) => isConfident(item, ref)) ?? null;
+  const lyricEnough = (ref: Reference) => (items: Found[]) => {
+    const best = pickLyric(items.filter(isTimed), ref);
     return best !== null && closeTo(best, duration);
   };
 
-  const [tracks, lyrics] = await Promise.all([
+  const [tracks, records] = await Promise.all([
     collect('앨범 표지', queries.slice(0, 2), searchTracks, (items) => items.some((item) => isConfident(item, base) && closeTo(item, duration))),
     collect('가사', queries, searchLyrics, lyricEnough(base)),
   ]);
@@ -125,7 +129,7 @@ export async function lookupSong(guess: SongGuess, duration: number, signal: Abo
   // 한글로 검색해도 iTunes는 영문 제목을 돌려주므로, 상위 결과의 길이까지 같으면 같은 곡으로 인정한다.
   // 뮤직비디오는 음원보다 긴 경우가 많아, 확인된 가사들의 길이와도 견준다.
   const pickTrack = (ref: Reference) => {
-    const lengths = [duration, ...lyrics.filter((item) => isConfident(item, ref)).map((item) => item.duration)];
+    const lengths = [duration, ...records.filter((item) => isTimed(item) && isConfident(item, ref)).map((item) => item.duration)];
     const sameLength = (item: Track) => lengths.some((length) => Math.abs(item.duration - length) <= 2);
     return rank(tracks, ref).find((item) => isConfident(item, ref)) ?? tracks.slice(0, 5).find(sameLength) ?? null;
   };
@@ -134,17 +138,24 @@ export async function lookupSong(guess: SongGuess, duration: number, signal: Abo
   const firstTrack = pickTrack(base);
   if (firstTrack && guess.artist) ref = widen(base, firstTrack);
 
-  if (firstTrack && !lyricEnough(ref)(lyrics)) {
+  if (firstTrack && !lyricEnough(ref)(records)) {
     const query = buildQueries({ artist: firstTrack.artist, title: firstTrack.title }, 1)[0];
     if (!queries.includes(query)) {
       const extra = await collect('가사', [query], searchLyrics, () => true);
-      const known = new Set(lyrics.map((item) => item.id));
-      lyrics.push(...extra.filter((item) => !known.has(item.id)));
+      const known = new Set(records.map((item) => item.id));
+      records.push(...extra.filter((item) => !known.has(item.id)));
     }
   }
 
   // 가사에서 확인한 가수·곡명으로 표지를 한 번 더 맞춘다(곡명만 알 때 다른 가수의 표지를 고르지 않도록).
+  const lyrics = records.filter(isTimed);
+  // 같은 글이 여러 번 등록된 경우가 많아 하나만 남긴다.
+  const plains = rank(records.filter(isPlain), ref).filter((item, index, all) => all.findIndex((other) => other.text === item.text) === index);
   const lyric = pickLyric(lyrics, ref);
+  const plain = pickLyric(plains, ref);
   if (lyric) ref = widen(ref, lyric);
-  return { tracks: rank(tracks, ref), lyrics: rank(lyrics, ref), track: pickTrack(ref), lyric, warnings: [...warnings] };
+  return {
+    tracks: rank(tracks, ref), lyrics: rank(lyrics, ref), plains: rank(plains, ref),
+    track: pickTrack(ref), lyric, plain, warnings: [...warnings],
+  };
 }

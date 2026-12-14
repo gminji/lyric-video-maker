@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildQueries, guessSong, variants } from '../src/lib/title.ts';
+import { buildQueries, guessSong, lyricsSearchUrl, variants } from '../src/lib/title.ts';
 
 const cases: [string, string | undefined, { artist: string; title: string }][] = [
   ['[MV] IU(아이유) _ Through the Night(밤편지)', '1theK (원더케이)', { artist: 'IU(아이유)', title: 'Through the Night(밤편지)' }],
@@ -47,4 +47,11 @@ test('검색어는 같은 표기끼리 먼저 묶는다', () => {
     '아이유 Through the Night',
   ]);
   assert.deepEqual(buildQueries({ artist: '', title: '밤편지' }), ['밤편지']);
+});
+
+test('웹 검색 주소는 노래 이름의 글자에 맞는 말로 가사를 찾는다', () => {
+  const words = (artist: string, title: string) => new URL(lyricsSearchUrl({ artist, title })).searchParams.get('q');
+  assert.equal(words('IU(아이유)', 'Through the Night'), 'IU(아이유) Through the Night 가사');
+  assert.equal(words('米津玄師', 'Lemon'), '米津玄師 Lemon 歌詞');
+  assert.equal(words('', 'Q&A #1'), 'Q&A #1 lyrics');
 });

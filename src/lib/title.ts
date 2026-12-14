@@ -77,3 +77,10 @@ export function buildQueries(guess: SongGuess, limit = 4): string[] {
   ];
   return [...new Set(queries)].slice(0, limit);
 }
+
+/** 사용자가 새 탭에서 가사를 찾아볼 검색 주소. 노래 이름의 글자에 맞는 말로 찾는다. */
+export function lyricsSearchUrl({ artist, title }: SongGuess): string {
+  const name = (artist + ' ' + title).trim();
+  const word = /[가-힣]/.test(name) ? '가사' : /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(name) ? '歌詞' : 'lyrics';
+  return 'https://www.google.com/search?' + new URLSearchParams({ q: name + ' ' + word });
+}

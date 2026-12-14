@@ -55,7 +55,7 @@ export function explain(stderr: string, kind: 'audio' | 'captions' = 'audio'): U
 export type ExtractedAudio = {
   file: string;
   mime: string;
-  meta: { title: string; track?: string; artist?: string; uploader?: string; captions?: CaptionTracks };
+  meta: { title: string; track?: string; artist?: string; uploader?: string; description?: string; captions?: CaptionTracks };
   dispose: () => Promise<void>;
 };
 
@@ -65,6 +65,7 @@ type VideoInfo = {
   artist?: string;
   channel?: string;
   uploader?: string;
+  description?: string;
   language?: string | null;
   /** 올린 사람이 단 자막 */
   subtitles?: Record<string, { ext: string; name?: string }[]>;
@@ -138,7 +139,7 @@ export async function extractAudio(ytDlp: string, videoId: string, signal: Abort
     return {
       file: path.join(folder, name),
       mime: /\.(?:m4a|mp4)$/.test(name) ? 'audio/mp4' : name.endsWith('.mp3') ? 'audio/mpeg' : 'audio/webm',
-      meta: { title: info.title ?? '', track: info.track, artist: info.artist, uploader: info.channel ?? info.uploader, captions: captionsOf(info) },
+      meta: { title: info.title ?? '', track: info.track, artist: info.artist, uploader: info.channel ?? info.uploader, description: info.description, captions: captionsOf(info) },
       dispose,
     };
   } catch (error) {

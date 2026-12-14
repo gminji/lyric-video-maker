@@ -721,6 +721,12 @@ button:disabled {
   transition: background-color 140ms var(--ease);
 }
 
+a.ink-button {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
 .ink-button:hover:not(:disabled) {
   background: color-mix(in oklab, var(--paper-well), var(--ink) 10%);
 }
@@ -870,6 +876,48 @@ li[data-now] .align {
 .align:hover {
   background: var(--ink);
   color: var(--paper);
+}
+
+/* 시간 맞추기: 노래를 들으며 누르는 넓은 칸 */
+.tap {
+  display: grid;
+  flex: none;
+  gap: 4px;
+  align-content: center;
+  min-height: 92px;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--ink);
+  color: var(--paper);
+  text-align: left;
+  touch-action: manipulation;
+  transition:
+    background-color 140ms var(--ease),
+    transform 90ms var(--ease);
+}
+
+.tap:active {
+  transform: scale(0.985);
+}
+
+.tap[data-idle] {
+  background: var(--paper-well);
+  color: var(--ink-2);
+}
+
+.tap-prompt {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+
+.tap-line {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: pre-line;
+  text-wrap: pretty;
 }
 
 .blank {

@@ -30,12 +30,16 @@ async function post(path: string, body: unknown, signal: AbortSignal): Promise<R
   return response;
 }
 
-export type YoutubeMeta = SourceMeta & { captions?: CaptionTracks };
+export type YoutubeMeta = SourceMeta & { description?: string; captions?: CaptionTracks };
 
 export async function fetchYoutubeAudio(url: string, signal: AbortSignal): Promise<{ blob: Blob; meta: YoutubeMeta }> {
   const response = await post('api/youtube', { url }, signal);
-  const meta = JSON.parse(decodeURIComponent(response.headers.get('x-track-meta')!)) as YoutubeMeta;
-  return { blob: await response.blob(), meta };
+  // 곡 정보(JSON) 바로 뒤에 소리가 이어져 있다.
+  const body = await response.blob();
+  const start = Number(response.headers.get('x-meta-bytes'));
+  if (!start) throw new Error('서버가 이 화면보다 오래된 버전입니다. 서버를 껐다 켠 뒤 새로고침해 주세요.');
+  const meta = JSON.parse(await body.slice(0, start).text()) as YoutubeMeta;
+  return { blob: body.slice(start, body.size, body.type), meta };
 }
 
 /** 영상에 달린 자막 하나를 가사 줄로 가져온다. */
