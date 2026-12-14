@@ -1,3 +1,5 @@
+import { captionLines, type CaptionTracks, type Json3 } from './captions.ts';
+import type { LyricLine } from './lrc.ts';
 import type { SourceMeta } from './title.ts';
 
 export type YoutubeStatus = { enabled: boolean; reason?: string };
@@ -14,17 +16,32 @@ export async function fetchYoutubeStatus(): Promise<YoutubeStatus> {
   return ((await response.json()) as { youtube: YoutubeStatus }).youtube;
 }
 
-export async function fetchYoutubeAudio(url: string, signal: AbortSignal): Promise<{ blob: Blob; meta: SourceMeta }> {
-  const response = await fetch('api/youtube', {
+async function post(path: string, body: unknown, signal: AbortSignal): Promise<Response> {
+  const response = await fetch(path, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ url }),
+    body: JSON.stringify(body),
     signal,
   });
   if (!response.ok) {
     const { error } = (await response.json()) as { error: string };
     throw new Error(error);
   }
-  const meta = JSON.parse(decodeURIComponent(response.headers.get('x-track-meta')!)) as SourceMeta;
+  return response;
+}
+
+export type YoutubeMeta = SourceMeta & { captions?: CaptionTracks };
+
+export async function fetchYoutubeAudio(url: string, signal: AbortSignal): Promise<{ blob: Blob; meta: YoutubeMeta }> {
+  const response = await post('api/youtube', { url }, signal);
+  const meta = JSON.parse(decodeURIComponent(response.headers.get('x-track-meta')!)) as YoutubeMeta;
   return { blob: await response.blob(), meta };
+}
+
+/** 영상에 달린 자막 하나를 가사 줄로 가져온다. */
+export async function fetchCaption(url: string, language: string, signal: AbortSignal): Promise<LyricLine[]> {
+  const response = await post('api/captions', { url, language }, signal);
+  const lines = captionLines((await response.json()) as Json3);
+  if (!lines.length) throw new Error('자막에 가사로 쓸 글이 없습니다.');
+  return lines;
 }

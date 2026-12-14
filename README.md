@@ -45,6 +45,8 @@
 - **Windows:** [yt-dlp 공식 배포 페이지](https://github.com/yt-dlp/yt-dlp/releases/latest)에서 `yt-dlp.exe`를 받아, 압축을 푼 폴더 안에 `bin` 폴더를 만들어 넣습니다.
 - **macOS:** 위에서 `brew install`로 설치했다면 더 할 일이 없습니다.
 
+맞는 가사를 찾지 못했는데 영상에 올린 사람이 직접 단 자막이 있으면 그 자막을 가사로 넣습니다. 자막은 **가사 버전**에서 언어별로 고를 수 있습니다. 유튜브가 자동으로 만든 자막은 노래에서 틀린 곳이 많아 쓰지 않습니다.
+
 유튜브 쪽이 바뀌어 추출이 안 되면 최신 버전으로 바꿉니다. Windows는 같은 파일을 새로 받아 덮어쓰고, macOS는 `brew upgrade yt-dlp`를 실행합니다.
 
 ## 동작 방식
@@ -53,7 +55,7 @@
 |---|---|
 | 음원 | 업로드한 파일은 브라우저 안에서만 처리. 유튜브 링크는 서버가 yt-dlp로 소리만 받아 전달하고 바로 삭제 |
 | 곡 이름 | 파일 태그, 유튜브 정보, 제목에서 추정 (`src/lib/title.ts`) |
-| 가사 | [LRCLIB](https://lrclib.net)에서 음원 길이와 가장 가까운 버전 선택 (`src/lib/match.ts`) |
+| 가사 | [LRCLIB](https://lrclib.net)에서 음원 길이와 가장 가까운 버전 선택 (`src/lib/match.ts`). 맞는 가사가 없으면 유튜브 영상에 달린 자막 사용 (`src/lib/captions.ts`) |
 | 표지 | iTunes Search API. 후보 중에서 바꾸거나 직접 올릴 수 있음 |
 | 발음 | 일본어·영어·중국어·한국어 노래를 브라우저 안의 사전으로 변환. 보는 사람이 한국어면 한글, 그 외에는 로마자 (`src/lib/reading/`) |
 | 번역 | [MyMemory](https://mymemory.translated.net) 무료 API로 가사 문장을 보내 번역 (`src/lib/translate.ts`) |

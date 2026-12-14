@@ -33,7 +33,7 @@ export type SongLanguages = {
  * 글자로 바로 알 수 있는 언어. 한자와 로마자는 여러 언어가 함께 써서 따로 구분한다.
  * 번역이 함께 적힌 가사는 첫 줄이 원문이므로 첫 줄만 본다.
  */
-function scriptOf(lyric: string): string | null {
+export function scriptOf(lyric: string): string | null {
   const text = lyric.split('\n')[0];
   if (/[가-힣]/.test(text)) return 'ko';
   if (/[぀-ヿ]/.test(text)) return 'ja';

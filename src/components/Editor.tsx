@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LoadedAudio } from '../lib/audio.ts';
+import { captionLabel, type CaptionTracks } from '../lib/captions.ts';
 import { exportVideo, type ExportProgress } from '../lib/export.ts';
 import { parseLrc, type LyricLine } from '../lib/lrc.ts';
 import type { LyricsCandidate } from '../lib/match.ts';
@@ -7,12 +8,23 @@ import { DEFAULT_PALETTE, extractPalette, type Palette } from '../lib/palette.ts
 import { buildScene, type FontKey, type Scene, type Side } from '../lib/render.ts';
 import { lookupSong, type SongLookup } from '../lib/sources.ts';
 import type { SongGuess } from '../lib/title.ts';
+import { fetchCaption } from '../lib/youtube.ts';
 import { Look } from './Look.tsx';
 import { Sheet } from './Sheet.tsx';
 import { Stage } from './Stage.tsx';
 import { useAnnotations } from './useAnnotations.ts';
 
-export type Project = { key: number; audio: LoadedAudio; guess: SongGuess; found: SongLookup };
+export type Project = {
+  key: number;
+  audio: LoadedAudio;
+  guess: SongGuess;
+  found: SongLookup;
+  /** 유튜브 영상에 달린 자막의 목록 */
+  captions: (CaptionTracks & { url: string }) | null;
+  /** 맞는 가사가 없어 대신 넣은 자막 */
+  caption: { code: string; lines: LyricLine[] } | null;
+  notice: string | null;
+};
 
 type Props = { project: Project; onPalette: (palette: Palette) => void; onReset: () => void };
 type Job = { progress: ExportProgress; controller: AbortController };
@@ -36,12 +48,13 @@ function download(result: Result) {
 const linesOf = (candidate: LyricsCandidate | null): LyricLine[] => (candidate ? parseLrc(candidate.lrc) : []);
 
 export function Editor({ project, onPalette, onReset }: Props) {
-  const { audio, guess } = project;
+  const { audio, guess, captions } = project;
   const [found, setFound] = useState(project.found);
   const [artist, setArtist] = useState(guess.artist || (project.found.track?.artist ?? ''));
   const [title, setTitle] = useState(guess.title);
-  const [lyricId, setLyricId] = useState<number | null>(project.found.lyric?.id ?? null);
-  const [lines, setLines] = useState(() => linesOf(project.found.lyric));
+  /** 고른 가사. 숫자는 검색한 가사, 문자는 유튜브 자막의 언어 코드 */
+  const [lyricId, setLyricId] = useState<number | string | null>(project.found.lyric?.id ?? project.caption?.code ?? null);
+  const [lines, setLines] = useState(() => project.caption?.lines ?? linesOf(project.found.lyric));
   const [offset, setOffset] = useState(0);
   const [coverUrl, setCoverUrl] = useState<string | null>(project.found.track?.cover ?? null);
   const [uploads, setUploads] = useState<string[]>([]);
@@ -53,7 +66,7 @@ export function Editor({ project, onPalette, onReset }: Props) {
   const [scene, setScene] = useState<Scene | null>(null);
   const [active, setActive] = useState(-1);
   const [searching, setSearching] = useState(false);
-  const [notice, setNotice] = useState<string | null>(project.found.warnings[0] ?? null);
+  const [notice, setNotice] = useState<string | null>(project.notice);
   const [job, setJob] = useState<Job | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const player = useRef<HTMLAudioElement>(null);
@@ -116,17 +129,45 @@ export function Editor({ project, onPalette, onReset }: Props) {
   useEffect(() => () => void (result && URL.revokeObjectURL(result.url)), [result]);
 
   const running = useRef<AbortController | null>(null);
-  useEffect(() => () => running.current?.abort(), []);
+  const captionRequest = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => {
+      running.current?.abort();
+      captionRequest.current?.abort();
+    },
+    [],
+  );
 
   const seek = useCallback((time: number) => {
     player.current!.currentTime = Math.min(Math.max(0, time), audio.duration);
   }, [audio]);
 
-  function chooseLyric(id: number) {
-    const candidate = found.lyrics.find((item) => item.id === id) ?? null;
-    setLyricId(candidate?.id ?? null);
-    setLines(linesOf(candidate));
+  function applyLyric(id: number | string, next: LyricLine[]) {
+    setLyricId(id);
+    setLines(next);
     setOffset(0);
+  }
+
+  async function chooseLyric(value: string) {
+    const candidate = found.lyrics.find((item) => String(item.id) === value);
+    if (candidate) return applyLyric(candidate.id, linesOf(candidate));
+    const before = lines;
+    const controller = new AbortController();
+    captionRequest.current = controller;
+    setSearching(true);
+    setNotice('유튜브 자막을 불러오고 있습니다.');
+    try {
+      const next = await fetchCaption(captions!.url, value, controller.signal);
+      // 불러오는 사이에 가사를 고쳤다면 고친 가사를 지킨다.
+      if (latestLines.current === before) applyLyric(value, next);
+      setNotice(null);
+    } catch (cause) {
+      if (controller.signal.aborted) return;
+      console.error(cause);
+      setNotice('유튜브 자막을 불러오지 못했습니다. ' + (cause as Error).message);
+    } finally {
+      setSearching(false);
+    }
   }
 
   async function searchAgain() {
@@ -139,11 +180,8 @@ export function Editor({ project, onPalette, onReset }: Props) {
       setFound(next);
       // 못 찾았거나 그사이 가사를 고쳤다면 쓰던 가사를 지키고 후보 목록만 바꾼다.
       const replace = lyric !== null && latestLines.current === before;
-      setLyricId(replace ? lyric.id : null);
-      if (replace) {
-        setLines(linesOf(lyric));
-        setOffset(0);
-      }
+      if (replace) applyLyric(lyric.id, linesOf(lyric));
+      else setLyricId((current) => (typeof current === 'string' ? current : null));
       const track = next.track ?? next.tracks[0];
       if (track) setCoverUrl(track.cover);
       setNotice(next.warnings[0] ?? (lyric ? null : '이 이름으로 시간이 있는 가사를 찾지 못했습니다.'));
@@ -253,6 +291,7 @@ export function Editor({ project, onPalette, onReset }: Props) {
           onSearch={searchAgain}
           notice={notice}
           candidates={found.lyrics}
+          captions={Object.entries(captions?.names ?? {}).map(([code, name]) => ({ code, label: captionLabel(code, name) }))}
           lyricId={lyricId}
           onLyric={chooseLyric}
           duration={audio.duration}

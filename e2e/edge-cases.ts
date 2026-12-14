@@ -79,5 +79,67 @@ await page.waitForTimeout(2500);
 await page.screenshot({ path: path.join(outDir, 'youtube.png') });
 ok('유튜브 응답(모의)에서 곡을 찾아 편집 화면을 연다');
 
+// 유튜브 자막: 가사 검색에 없는 곡일 때만 대신 넣는다.
+await page.unroute('**/api/youtube');
+const names = { en: 'English', ko: 'Korean', ja: 'Japanese' };
+let video = { title: 'zzqxv kkwjq', captions: { names, spoken: 'ko' } };
+await page.route('**/api/youtube', async (route) =>
+  route.fulfill({ contentType: 'audio/wav', headers: { 'x-track-meta': encodeURIComponent(JSON.stringify(video)) }, body: await readFile(beep) }),
+);
+const asked: string[] = [];
+await page.route('**/api/captions', (route) => {
+  const { language } = route.request().postDataJSON() as { language: string };
+  asked.push(language);
+  if (language === 'ja') return route.fulfill({ status: 502, json: { error: '자막 서버 오류' } });
+  const texts = language === 'ko' ? ['첫째 줄', '둘째 줄', '셋째 줄', '넷째 줄'] : ['Only a title'];
+  const events = texts.map((utf8, index) => ({ tStartMs: 1000 + index * 3000, dDurationMs: 3000, segs: [{ utf8 }] }));
+  return route.fulfill({ json: { events } });
+});
+const openVideo = async () => {
+  asked.length = 0;
+  await page.goto(base);
+  await page.getByLabel('유튜브 주소').fill('https://youtu.be/aqz-KE-bpKQ');
+  await page.getByRole('button', { name: '가져오기' }).click();
+  await page.waitForSelector('.editor', { timeout: 60_000 });
+};
+const version = page.locator('.version select');
+const notice = page.locator('.sheet-notice').first();
+
+await openVideo();
+assert.deepEqual(asked, ['ko']);
+assert.equal(await page.locator('.lines li').count(), 5);
+assert.equal(await version.inputValue(), 'ko');
+assert.match(await notice.innerText(), /유튜브 영상에 달린 자막\(한국어\)을 넣었습니다\.$/);
+await page.screenshot({ path: path.join(outDir, 'captions.png') });
+ok('가사 검색에 없으면 유튜브 자막을 넣는다');
+
+await version.selectOption('en');
+await page.getByText('Only a title').first().waitFor();
+assert.equal(await version.inputValue(), 'en');
+await version.selectOption('ja');
+await page.getByText('자막 서버 오류').waitFor();
+assert.equal(await version.inputValue(), 'en');
+assert.match(await page.locator('.lines .words').first().innerText(), /Only a title/);
+ok('자막 언어를 바꿀 수 있고, 실패하면 쓰던 가사를 지킨다');
+
+await page.getByRole('button', { name: '이 이름으로 다시 찾기' }).click();
+await page.getByText('이 이름으로 시간이 있는 가사를 찾지 못했습니다.').waitFor({ timeout: 60_000 });
+assert.equal(await version.inputValue(), 'en');
+ok('다시 찾기에 실패해도 자막을 지킨다');
+
+video = { title: 'zzqxv kkwjq', captions: { names: { en: 'English' } as typeof names, spoken: 'ko' } };
+await openVideo();
+assert.equal(await page.locator('.blank').count(), 1);
+assert.match(await notice.innerText(), /자막이 너무 짧아/);
+ok('제목만 적힌 짧은 자막은 자동으로 넣지 않는다');
+
+video = { title: '[MV] 잔나비 - 주저하는 연인들을 위해 (Official)', captions: { names, spoken: 'ko' } };
+await openVideo();
+const matched = await version.inputValue();
+assert.equal(asked.length, /^\d+$/.test(matched) ? 0 : 1);
+assert.equal(await page.locator('.version option', { hasText: '유튜브 자막' }).count(), 3);
+console.log('검색된 곡에서 고른 가사:', matched, '자막 요청', asked.length);
+ok('맞는 가사를 찾으면 자막을 요청하지 않고 목록에만 보여 준다');
+
 assert.deepEqual(crashes, []);
 await browser.close();

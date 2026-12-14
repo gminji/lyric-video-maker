@@ -13,8 +13,10 @@ type Props = {
   onSearch: () => void;
   notice: string | null;
   candidates: LyricsCandidate[];
-  lyricId: number | null;
-  onLyric: (id: number) => void;
+  /** 유튜브 영상에 달린 자막 */
+  captions: { code: string; label: string }[];
+  lyricId: number | string | null;
+  onLyric: (value: string) => void;
   duration: number;
   /** 고치기 전의 원문 */
   source: LyricLine[];
@@ -43,7 +45,7 @@ const DRAFTS: Record<DraftKind, { button: string; help: string }> = {
 const round = (value: number) => Math.round(value * 100) / 100;
 
 export function Sheet(props: Props) {
-  const { candidates, lyricId, duration, source, notes, offset, active } = props;
+  const { candidates, captions, lyricId, duration, source, notes, offset, active } = props;
   const { lines } = notes;
   const list = useRef<HTMLOListElement>(null);
   const [draft, setDraft] = useState<{ kind: DraftKind; value: string; base: EditBase } | null>(null);
@@ -73,6 +75,7 @@ export function Sheet(props: Props) {
     setDraft({ kind, value, base: { viewer: notes.viewer, lines } });
   }
 
+  const choices = candidates.length + captions.length;
   const chosen = candidates.find((item) => item.id === lyricId);
   const mismatch = chosen && Math.abs(chosen.duration - duration) > 3;
 
@@ -134,14 +137,19 @@ export function Sheet(props: Props) {
       ) : (
         <>
           <div className="sheet-tools">
-            {candidates.length > 0 && (
+            {choices > 0 && (
               <label className="version">
                 <span>가사 버전</span>
-                <select value={lyricId ?? ''} onChange={(event) => props.onLyric(Number(event.target.value))}>
+                <select value={lyricId ?? ''} disabled={props.searching} onChange={(event) => props.onLyric(event.target.value)}>
                   {lyricId === null && <option value="">{lines.length ? '직접 고친 가사' : '골라 주세요'}</option>}
                   {candidates.map((candidate) => (
                     <option key={candidate.id} value={candidate.id}>
                       {describe(candidate, duration)}
+                    </option>
+                  ))}
+                  {captions.map(({ code, label }) => (
+                    <option key={code} value={code}>
+                      유튜브 자막 · {label}
                     </option>
                   ))}
                 </select>
@@ -212,7 +220,7 @@ export function Sheet(props: Props) {
           ) : (
             <div className="blank">
               <p>시간이 있는 가사를 자동으로 고르지 못했습니다.</p>
-              <p>{candidates.length ? '위에서 가사 버전을 고르거나, ' : ''}곡명과 가수를 고쳐 다시 찾거나, 가사를 직접 넣어 주세요.</p>
+              <p>{choices ? '위에서 가사 버전을 고르거나, ' : ''}곡명과 가수를 고쳐 다시 찾거나, 가사를 직접 넣어 주세요.</p>
             </div>
           )}
           <div className="row">

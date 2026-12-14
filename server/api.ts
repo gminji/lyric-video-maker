@@ -2,7 +2,7 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { pipeline } from 'node:stream/promises';
-import { extractAudio, findYtDlp, parseVideoId, UserError } from './youtube.ts';
+import { extractAudio, extractCaption, findYtDlp, isCaptionCode, parseVideoId, UserError } from './youtube.ts';
 
 const MAX_PARALLEL = 2;
 const PER_HOUR = 20;
@@ -19,7 +19,7 @@ function sendJson(response: ServerResponse, status: number, body: unknown) {
   response.end(JSON.stringify(body));
 }
 
-async function readJson(request: IncomingMessage): Promise<{ url?: unknown }> {
+async function readJson(request: IncomingMessage): Promise<{ url?: unknown; language?: unknown }> {
   // JSON 형식만 받으면 다른 사이트가 사용자의 브라우저로 몰래 요청할 수 없다.
   if (!request.headers['content-type']?.startsWith('application/json')) throw new UserError(415, '잘못된 요청 형식입니다.');
   let body = '';
@@ -28,7 +28,7 @@ async function readJson(request: IncomingMessage): Promise<{ url?: unknown }> {
     if (body.length > 4096) throw new UserError(413, '요청이 너무 큽니다.');
   }
   try {
-    return (JSON.parse(body) ?? {}) as { url?: unknown };
+    return (JSON.parse(body) ?? {}) as { url?: unknown; language?: unknown };
   } catch (cause) {
     throw new UserError(400, '잘못된 요청 형식입니다.', { cause });
   }
@@ -55,9 +55,10 @@ export function createApi(options: ApiOptions) {
     return { enabled: true };
   }
 
-  function checkRate(request: IncomingMessage) {
+  /** 자막은 노래마다 한 번 더 요청하므로 음원과 따로 센다. */
+  function checkRate(request: IncomingMessage, kind: 'audio' | 'captions') {
     const forwarded = options.trustProxy ? String(request.headers['x-forwarded-for'] ?? '').split(',').at(-1)?.trim() : '';
-    const address = clientKey(forwarded || request.socket.remoteAddress || 'unknown');
+    const address = kind + ' ' + clientKey(forwarded || request.socket.remoteAddress || 'unknown');
     const since = Date.now() - 60 * 60 * 1000;
     for (const [key, times] of history) if (times.at(-1)! < since) history.delete(key);
     const recent = (history.get(address) ?? []).filter((time) => time > since);
@@ -65,19 +66,26 @@ export function createApi(options: ApiOptions) {
     history.set(address, [...recent, Date.now()]);
   }
 
-  async function handleYoutube(request: IncomingMessage, response: ServerResponse) {
+  async function handleYoutube(request: IncomingMessage, response: ServerResponse, kind: 'audio' | 'captions') {
     const current = status();
     if (!current.enabled) throw new UserError(403, current.reason!);
-    const { url } = await readJson(request);
+    const { url, language } = await readJson(request);
     const videoId = typeof url === 'string' ? parseVideoId(url) : null;
     if (!videoId) throw new UserError(400, '유튜브 영상 주소가 아닙니다. 주소창의 주소를 그대로 붙여넣어 주세요.');
+    if (kind === 'captions' && !isCaptionCode(language)) throw new UserError(400, '잘못된 자막 언어입니다.');
     if (running >= MAX_PARALLEL) throw new UserError(503, '다른 요청을 처리하고 있습니다. 잠시 뒤 다시 시도해 주세요.');
-    checkRate(request);
+    checkRate(request, kind);
 
     const gone = new AbortController();
     response.on('close', () => gone.abort());
     running++;
     try {
+      if (kind === 'captions') {
+        const body = await extractCaption(findYtDlp()!, videoId, language as string, gone.signal);
+        response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        response.end(body);
+        return;
+      }
       const audio = await extractAudio(findYtDlp()!, videoId, gone.signal);
       try {
         response.writeHead(200, {
@@ -100,7 +108,8 @@ export function createApi(options: ApiOptions) {
     try {
       if (!pathname.startsWith('/api/')) return next();
       if (pathname === '/api/config' && request.method === 'GET') return sendJson(response, 200, { youtube: status() });
-      if (pathname === '/api/youtube' && request.method === 'POST') return await handleYoutube(request, response);
+      if (pathname === '/api/youtube' && request.method === 'POST') return await handleYoutube(request, response, 'audio');
+      if (pathname === '/api/captions' && request.method === 'POST') return await handleYoutube(request, response, 'captions');
       sendJson(response, 404, { error: '없는 주소입니다.' });
     } catch (error) {
       if (response.destroyed) return; // 사용자가 취소하고 떠난 요청

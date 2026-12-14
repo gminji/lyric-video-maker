@@ -68,6 +68,8 @@ test('yt-dlp 오류를 원인별로 안내한다', () => {
   assert.equal(status('Sign in to confirm you’re not a bot. Use --cookies'), 502);
   assert.equal(status('This video is unavailable'), 404);
   assert.equal(status('Private video. Sign in if you have been granted access'), 404);
+  assert.doesNotMatch(explain('ERROR: [youtube] x: HTTP Error 429', 'captions').message, /음원|소리/);
+  assert.doesNotMatch(explain('ERROR: x', 'captions').message, /음원|소리/);
   assert.equal(explain('ERROR: [youtube] x: Requested format is not available.').message.includes('볼 수 없는'), false);
 });
 
