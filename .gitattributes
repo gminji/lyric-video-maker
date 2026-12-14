@@ -1,0 +1,2 @@
+# ZIP으로 내려받아도 start.bat이 Windows 줄바꿈을 유지하도록 한다.
+*.bat text eol=crlf
