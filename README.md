@@ -8,16 +8,44 @@
 
 ## 실행
 
+### Windows
+
 1. 이 저장소의 **Code → Download ZIP**으로 코드를 받아 압축을 풉니다.
 2. `start.bat`을 두 번 누릅니다. (Node.js 24 이상 필요)
 3. 브라우저(Chrome 또는 Edge)에서 http://localhost:4173 을 엽니다.
 4. 끄려면 검은 창에서 Ctrl+C를 누릅니다.
 
-명령으로 실행하려면 `npm install` 뒤에 `npm start`를 씁니다. 개발할 때는 `npm run dev`를 씁니다.
+### macOS
+
+1. [Homebrew](https://brew.sh/ko/)가 없으면 먼저 설치합니다.
+2. 터미널을 열고 Node.js(24 이상)와 yt-dlp를 설치합니다.
+
+   ```bash
+   brew install node yt-dlp
+   ```
+
+3. 이 저장소의 **Code → Download ZIP**으로 코드를 받아 압축을 풉니다.
+4. 터미널에서 압축을 푼 폴더로 이동해 실행합니다. 다운로드 폴더에 풀었다면 아래와 같습니다.
+
+   ```bash
+   cd ~/Downloads/lyric-video-maker-main
+   npm install
+   npm start
+   ```
+
+5. 브라우저(Chrome 또는 Edge)에서 http://localhost:4173 을 엽니다.
+6. 끄려면 터미널에서 Control+C를 누릅니다. 다음부터는 폴더로 이동해 `npm start`만 실행합니다.
+
+개발할 때는 `npm install` 뒤에 `npm run dev`를 씁니다.
 
 ## 유튜브 링크 사용
 
-[yt-dlp 공식 배포 페이지](https://github.com/yt-dlp/yt-dlp/releases/latest)에서 `yt-dlp.exe`를 받아 `bin` 폴더에 넣습니다. 파일이 없으면 음원 업로드만 됩니다. 유튜브 쪽이 바뀌어 추출이 안 되면 같은 파일을 최신 버전으로 바꿉니다.
+유튜브에서 소리를 받으려면 yt-dlp가 필요합니다. 없으면 음원 업로드만 됩니다.
+
+- **Windows:** [yt-dlp 공식 배포 페이지](https://github.com/yt-dlp/yt-dlp/releases/latest)에서 `yt-dlp.exe`를 받아, 압축을 푼 폴더 안에 `bin` 폴더를 만들어 넣습니다.
+- **macOS:** 위에서 `brew install`로 설치했다면 더 할 일이 없습니다.
+
+유튜브 쪽이 바뀌어 추출이 안 되면 최신 버전으로 바꿉니다. Windows는 같은 파일을 새로 받아 덮어쓰고, macOS는 `brew upgrade yt-dlp`를 실행합니다.
 
 ## 동작 방식
 
