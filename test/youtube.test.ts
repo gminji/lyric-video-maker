@@ -92,6 +92,16 @@ test('중단하면 손자 프로세스까지 끝내고 중단 이유를 돌려�
   }
   controller.abort(new Error('취소'));
   await assert.rejects(done, /취소/);
-  assert.throws(() => process.kill(pid, 0));
+  // Linux에서는 끝난 손자 프로세스가 목록에서 지워지기까지 잠깐 걸린다.
+  const alive = () => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
+  const deadline = Date.now() + 5000;
+  while (alive() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(alive(), false);
   await rm(folder, { recursive: true });
 });
